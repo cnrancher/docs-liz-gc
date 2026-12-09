@@ -326,3 +326,72 @@ image::reference/rancher-ui-reload-chat-session.png[Rancher]
 === 解决方法
 
 升级 Rancher 版本到 v2.13.6 或更高版本。
+
+== Ubuntu 26.04 下 PostgreSQL 启动失败
+
+在 Ubuntu 26.04 环境部署 {short-project-name}^GC^ 时，内置 PostgreSQL 无法正常启动。同样的部署配置在 Ubuntu 24.04 环境下运行正常。
+
+PostgreSQL 日志报错如下：
+
+[,text]
+----
+chmod: changing permissions of '/run/postgresql': Operation not permitted
+PostgreSQL Database directory appears to contain a database; Skipping initialization
+----
+
+=== 原因
+
+该问题与 containerd 的已知兼容性 Bug 有关，影响 PostgreSQL 对运行时目录 `/run/postgresql` 的权限处理，导致 PostgreSQL 无法正常启动。
+
+该问题已在 containerd v2.3.8 中修复。
+
+上游修复参考：link:https://github.com/containerd/containerd/pull/14590[containerd/containerd#14590]。
+
+=== 解决方法（Workaround）
+
+在部署环境升级至包含该修复的 containerd 版本前，可通过修改 PostgreSQL StatefulSet 临时解决。
+
+进行以下两项修改：
+
+1. 添加 initContainer，在 PostgreSQL 启动前修复 `/run/postgresql` 目录的属主和权限。
+2. 将 PostgreSQL 容器的 AppArmor Profile 设置为 `Unconfined`。
+
+[,yaml]
+----
+spec:
+  template:
+    spec:
+      initContainers:
+        - name: init-postgres-run-dir
+          image: registry.rancher.cn/cnrancher/mirrored-suse-postgres:17
+          command:
+            - /bin/sh
+            - -c
+            - |
+              chown 499:499 /run/postgresql
+              chmod 2775 /run/postgresql
+          securityContext:
+            runAsUser: 0
+            runAsGroup: 0
+            runAsNonRoot: false
+          volumeMounts:
+            - name: postgres-run
+              mountPath: /run/postgresql
+      containers:
+        - name: postgresql
+          securityContext:
+            appArmorProfile:
+              type: Unconfined
+----
+
+根据实际部署情况，选择以下任一方式应用 Workaround：
+
+* **已有环境**：直接修改现有 StatefulSet `kopilot-postgres`，添加上述 initContainer 和 AppArmor 配置，并重新创建 PostgreSQL Pod，使修改生效。
+* **新安装环境**：修改 Helm Chart 模板 `templates/postgres.yaml` 中的 StatefulSet 配置，加入上述 Workaround 后，再执行 {short-project-name}^GC^ 安装。
+
+应用修改后，确认 PostgreSQL 成功启动，且 {short-project-name}^GC^ 所有组件运行正常。
+
+[NOTE]
+====
+该方案为临时 Workaround。待部署环境升级至 containerd v2.3.8 或更高版本后，可移除上述配置，并重新验证 PostgreSQL 是否能够正常启动。
+====
